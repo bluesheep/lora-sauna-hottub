@@ -1,0 +1,198 @@
+# 05 Firmware
+
+[← Protocol](04-protocol.md) · [README](../README.md) · [Next: Power →](06-power.md)
+
+This page is the detailed specification. To put firmware on a board, see the [Firmware README](../firmware/README.md); for day-to-day use, see [Using it](18-using-it.md).
+
+One PlatformIO project (Arduino framework) with four build environments. Loggers spend almost all their time in deep sleep; the hub only receives, and the display mostly receives.
+
+> **Status:** both loggers (`firmware/logger/`), the portable display (`firmware/receiver/display.cpp`) and the hub (`firmware/hub/`) are written. This document is the specification the code follows.
+
+## Build environments and flags
+
+| Environment | Flags | Unit |
+| --- | --- | --- |
+| `logger_hottub` | `-D LOGGER_HOTTUB -D HELTEC_V32 -D READY_C=40 -D OLED_FLIP` | Hot tub logger |
+| `logger_sauna` | `-D LOGGER_SAUNA -D HELTEC_V32` | Sauna logger |
+| `hub` | `-D ROLE_HUB -D OLED_FLIP` | Hub |
+| `display` | `-D ROLE_DISPLAY -D HELTEC_V32 -D OLED_FLIP` | Portable display |
+
+The logger flags are `LOGGER_*` because `NODE_HOTTUB` and `NODE_SAUNA` are already the node-ID enum in `common/lora_frame.h`. `-D HELTEC_V32` is for V3.2 boards (battery-sense enable is active-high): delete it for V3 and V3.1. See [02 Wiring](02-wiring.md).
+
+## Libraries
+
+| Library | Used by | Purpose |
+| --- | --- | --- |
+| RadioLib | All | SX1262 driver |
+| OneWire, DallasTemperature | Hot tub logger | DS18B20 |
+| Adafruit MAX31865 | Sauna logger | RTD converter |
+| U8g2 | All | OLED |
+| WebServer, DNSServer, ESPmDNS, Preferences, LittleFS (ESP32 core) | Hub | Pages, captive portal, `lora-hub.local`, settings, history |
+| HTTPClient, NetworkClientSecure (ESP32 core) | Hub | Telegram Bot API over HTTPS |
+
+## Logger
+
+### Session state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Parked: power-up
+    Parked --> Session: button press
+    Session --> Session: short press (show status 30 s)
+    Session --> Parked: 12 h elapsed
+    Session --> Parked: long press (3 s)
+    Session --> Parked: battery below 3.30 V
+```
+
+| Trigger | Result |
+| --- | --- |
+| Power-up | Parked: deep sleep, timer wake disabled, button wake only |
+| Press while parked | Start a session: transmit every 60 s for 12 h; OLED shows first reading for 30 s |
+| Short press in session | OLED shows a fresh reading for 30 s: big temperature, how long the session has been on, a battery icon, and one plain line ("Ready", "Ready in about 15 min", "Cooling down", "Check sensor cable"). Does **not** extend the session |
+| Long press (3 s) in session | Send a session-ending packet, then park. Use before unplugging |
+| 12 h elapsed | Send a session-ending packet, then park |
+| Battery below 3.40 V | Low-battery flag set in every packet |
+| Battery below 3.30 V | Session-ending packet with low-battery flag, then park |
+
+Session end time, `seq` and mode are kept in `RTC_DATA_ATTR` variables so they survive deep sleep.
+
+Both loggers share `logger/main.cpp` and differ only in their sensor driver and build flags.
+
+Implementation notes:
+
+- Times run on the ESP32 RTC clock, which keeps counting through deep sleep. Its internal oscillator can drift a few percent, so a "12 h" session may end some minutes early or late.
+- `FLAG_USB_POWER` is set only when the battery divider reads below 2.5 V, meaning no LiPo is fitted. With a LiPo and USB both connected, the logger reports the battery as normal.
+- The hot tub build sets `OLED_FLIP`, which turns the screen 180° because its case mounts the carrier the other way up (decision 26).
+- "Ready" uses `READY_C` (default 80 °C, 40 °C on the hot tub, set as a build flag), separate from the hub's threshold setting: keep the two in step. On the sauna, the time estimate comes from the warming rate over the last 6 readings. A hot tub warms too slowly for that, so its plain line is "Ready" or "Not ready yet".
+- A MAX31865 fault sends `temp_cC = -32768` with flag bit 1 and the fault register in `fault`. A reading outside 80–160 Ω sends no temperature with flag bit 2.
+- The DS18B20 driver waits a fixed 375 ms instead of polling for "done": the probe on hand reports done after about 2 ms, so a polled read returns the previous value, or the 85 °C power-on value on a fresh wake. The 11-bit setting goes to the probe's RAM on every wake, never its EEPROM, to avoid wear.
+- The probe on hand reads low, possibly because it is not genuine: about -2.7 °C in melting ice and -3.9 °C at 60 °C. The driver adds 3.5 °C for that ROM ID only (`CAL_ROM`), which is right near 40 °C. A replacement probe reports uncorrected until it is checked.
+- A probe that answers but gives no valid temperature sends `temp_cC = -32768` with flag bit 1 and `fault = 1`. No probe on the bus sends flag bit 1 with `fault = 0`.
+
+### Wake cycle (every 60 s in a session)
+
+1. Wake on timer or button (ext0, GPIO 7).
+2. Vext on (GPIO 36 LOW); wait ~10 ms.
+3. Read sensor: DS18B20 at 11-bit (375 ms), or MAX31865 one-shot with bias on only during conversion. Check for faults and wrong sensor.
+4. Read battery: enable divider (GPIO 37), average 8 samples on GPIO 1, ×4.9, apply calibration.
+5. Build the frame ([04 Protocol](04-protocol.md)), transmit, put the SX1262 to sleep.
+6. Vext off, release GPIO 37, OLED off unless its 30 s timeout is running; deep sleep.
+
+### Wrong-sensor check
+
+On each reading, the hot tub logger expects a DS18B20 ROM ID (family 0x28) on the bus; the sauna logger expects a clean MAX31865 fault register and a plausible resistance (80–160 Ω). Failure shows "wrong sensor" on the OLED and sets flag bit 2.
+
+On the hot tub, another device family or a DQ line that cannot be pulled low (a PT100's low-ohm pair ties DQ to Vext) counts as the wrong sensor. Nothing answering on a healthy line is a cable fault instead: "Check sensor cable" and flag bit 1, because an unplugged lead is far more likely.
+
+## Hub
+
+USB powered, radio always receiving, joined to the home Wi-Fi. Formerly called the central terminal. Code in `firmware/hub/`; decisions 23–25.
+
+| File | Does |
+| --- | --- |
+| `main.cpp` | Radio, sessions, alerts, OLED |
+| `history.cpp` | Readings and sessions on LittleFS |
+| `telegram.cpp` | Alert queue and Bot API calls |
+| `net.cpp` | Wi-Fi, setup network and captive portal, NTP, mDNS |
+| `web.cpp`, `pages.h` | Status and settings pages, JSON API |
+| `settings.cpp` | Settings in NVS |
+
+### What it records
+
+- **Every frame** from every unit: time, temperature, battery, flags, RSSI and SNR, 12 bytes each, one file per day on the 1.5 MB LittleFS partition. A logger running 12 h a day adds about 9 KB a day. Past 85% full, the oldest days are deleted.
+- **Each finished logger session:** start and end, start and peak temperature, when it first reached the ready temperature, battery at start and end, frames heard and missed.
+- A session starts with the first frame after a logger was off or unheard, and ends with its session-ending frame or after 10 min with nothing heard ("went quiet").
+- Nothing is recorded until NTP has set the clock (Europe/London, `GMT0BST,M3.5.0/1,M10.5.0`).
+- The hub does not remember a running session across a restart: it starts a new one at the next frame and repeats the "on" alert (and "ready", if already hot).
+
+### Telegram alerts
+
+| Alert | Fires when | Example text |
+| --- | --- | --- |
+| Logger on | First frame from a logger after it was off or unheard | `Sauna logger on: 21.4 °C` |
+| Ready | Temperature reaches the logger's threshold | `Hot tub ready: 40.1 °C` |
+| Logger off | Session-ending frame | `Hot tub logger off: 39.2 °C` |
+| Low battery | First low-battery flag while on, loggers and portable display | `Sauna logger battery low: 3.38 V` |
+
+- Ready alerts re-arm only once the temperature falls 2 °C (configurable) below the threshold, so a reading hovering at the line does not spam.
+- A background task sends them with the Bot API `sendMessage` over HTTPS, checked against the ESP32 core's certificate bundle, so a slow send never blocks reception. Failures retry with back-off (5 s doubling to 5 min). Bad token or chat ID (HTTP 400–409) is not retried. An alert still unsent after 30 min is dropped.
+
+### Status page
+
+`http://lora-hub.local`, or the address the OLED shows. Open to anyone on the LAN; refreshes itself.
+
+- A card per logger: temperature ("--" unless heard in the last 3.5 min), Ready / Heating / Off / Quiet / Sensor fault, battery voltage and rough charge, when it switched on and hours left, when it reached ready and how long that took, peak, signal and the share of frames heard.
+- The portable display's battery.
+- Temperature and battery charts for 12 h, 24 h, 7 days or 30 days, with the ready thresholds dashed.
+- The last 50 finished sessions.
+- A CSV download of every reading.
+
+### Settings page
+
+`http://lora-hub.local/settings`, user `admin` and the admin password. Settings live in NVS (Preferences); blank password and token fields keep what is saved.
+
+| Setting | Default |
+| --- | --- |
+| Wi-Fi network and password (with a Scan button) | Set during setup |
+| Admin password | Set during setup (required) |
+| Telegram bot token | — |
+| Telegram chat ID ("Find my chat ID" reads it from the bot's messages) | — |
+| Hot tub ready temperature | 40 °C |
+| Sauna ready temperature | 80 °C |
+| Re-arm drop | 2 °C |
+| Alerts: ready, logger on, logger off, low battery | All on |
+| "Send test message" button | — |
+
+### Wi-Fi setup
+
+With no network saved, or 2 min unable to join, the hub opens the open network `LoRa-Hub-Setup`. Its captive portal sends a phone straight to the settings page (`192.168.4.1/settings`). While the setup network is open the hub retries the saved network every 5 min, whenever no phone is connected to it, and closes it 2 min after joining. LoRa reception and recording carry on throughout.
+
+### JSON API
+
+| Path | Returns |
+| --- | --- |
+| `/api/status` | Clock, Wi-Fi, Telegram status, storage, and each unit's last frame and current session |
+| `/api/history?hours=N` | `rows` of `[time, node, temp °C × 100 or null, battery mV, flags]`, at most one per unit per `step` seconds (60 s up to 24 h) |
+| `/api/sessions` | The newest 50 finished sessions |
+| `/history.csv` | Every reading; `?days=N` for the last N days |
+
+### OLED
+
+Both loggers exactly as on the portable display (`receiver/screen.cpp`). Off 5 min after the last logger message, PRG press or power-up, to spare it from burn-in. A logger message or PRG (the push-pin in the case lid) wakes it, so it stays on throughout a session. The portable display's battery reports don't count. The hub's address shows for 8 s at power-up and whenever it changes, not on a press; to see it again, unplug the hub and plug it back in. During Wi-Fi setup it stays on with the setup network's name.
+
+### Preview
+
+`python3 tools/hub_preview/serve.py` serves both pages from `hub/pages.h` at `http://localhost:8080` with made-up data, to check a page change without flashing.
+
+## Portable display
+
+LiPo powered. Code in `firmware/receiver/display.cpp` (states, radio, buttons) and `screen.cpp` (the screen). Decisions 21 and 22.
+
+```mermaid
+stateDiagram-v2
+    [*] --> On: power-up
+    Off --> On: press
+    On --> Dim: 30 s after the last press
+    Dim --> On: press
+    On --> Off: hold 3 s
+    Dim --> Off: hold 3 s, 10 min with no logger on, battery below 3.30 V
+```
+
+| State | Screen | Radio | ESP32-S3 |
+| --- | --- | --- | --- |
+| On | Full brightness | Receiving; its battery to the hub every 5 min | Light sleep; wakes on DIO1, a button or the 15 s redraw |
+| Dim | Same screen, lowest contrast and short pre-charge | As On | As On |
+| Off | Off | Asleep | Deep sleep; wakes on either button |
+
+- PRG (GPIO 0) and the carrier button (GPIO 7) do the same thing.
+- Nothing survives Off: each logger's reading reappears with its next frame (within 60 s).
+- The 10-minute switch-off applies on battery only; on USB with no LiPo it stays on.
+- For the hub, it broadcasts its own battery as node 3 ([04 Protocol](04-protocol.md#portable-display-frames)) at power-up, every 5 min while on or dim, and with the session-ending flag as it switches off. Each takes about 0.2 s on air (decision 24).
+
+### Screen
+
+Always both loggers, side by side: name, temperature, logger battery (or "USB") and last update. The temperature shows only while current (heard in the last 3.5 min and not switched off), otherwise "--". The last-update line reads "now", "5 min ago", "2 h ago", "off", "not heard" or "sensor?". The display's own battery sits between the names.
+
+![Portable display screen in four situations](img/display-screen.png)
+
+The image is drawn from the firmware's own screen code by `firmware/tools/screen_preview/make_previews.py`; re-run it after changing `screen.cpp`.
