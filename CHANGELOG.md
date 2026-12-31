@@ -33,6 +33,9 @@ All notable changes to this project are recorded here. Dates are ISO 8601.
 - Portable display case ([docs/16](docs/16-portable-display-case.md), decision 29): a 58.6 × 48 × 51.5 mm desk wedge, front leaning back 20°, in `hardware/enclosures/display-case.scad`, with STLs for the body and lid. No carrier: the bare Heltec clips into the lid by the pin-pad strips along its long edges. Charges and flashes through the Heltec's own USB-C by a slot in the side wall; whip and button in the top; LiPo flat on the floor.
 - `make_views.py` draws the display case views, layout (with the lid seen from inside) and print images, after ten clash checks that stop it on a failure.
 - Hub case ([docs/17](docs/17-hub-case.md), decision 30): the portable display's desk wedge without the LiPo and button, 58.6 × 48 × 47 mm, with a push-pin in the lid for the PRG button. STLs for the body, lid and pin; it shares the display's clamp. Printed, assembled and working 2026-12-29.
+- Hub status page predicts when each logger reaches its ready temperature. `tools/predict_test` checks the prediction on the host.
+- Hub firmware updates over Wi-Fi (decision 31), from the settings page or in a 10-minute window opened by a double press of PRG. The first flash with this still needs USB.
+- A running session survives a hub restart: the hub rebuilds it from its recorded readings. `tools/resume_test` checks this on the host.
 
 ### Changed
 

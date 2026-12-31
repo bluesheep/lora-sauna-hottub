@@ -12,7 +12,7 @@ Battery-powered LoRa loggers that report hot tub water temperature and sauna air
 - **Push-button sessions:** one press starts 12 hours of readings, one every 60 s. The logger then deep-sleeps until pressed again.
 - **Detachable loggers:** the sensors stay in place. Loggers plug in through M8 3-pin connectors and come indoors to charge.
 - **One-way broadcast:** LoRa point-to-point on 869.525 MHz (UK/EU). No pairing, and any number of receivers can listen.
-- **Hub with history:** every reading is kept on the board. A status page on your network has charts, recent sessions and a CSV download. No cloud or server.
+- **Hub with history:** every reading is kept on the board. A status page on your network predicts when the sauna and hot tub will be ready, and has charts, recent sessions and a CSV download. No cloud or server.
 - **Telegram alerts:** ready (hot tub 40 °C, sauna 80 °C, both adjustable), logger on or off, low battery.
 - **Nothing secret in the code:** Wi-Fi, admin password and bot token are entered on the hub's own settings page.
 - **3D-printed cases** with OpenSCAD source and STLs.

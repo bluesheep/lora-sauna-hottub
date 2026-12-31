@@ -100,6 +100,13 @@ function battery(n){if(n.flags&16)return 'USB power';const p=pct(n.batt);
   return (n.flags&8?'<span class="low">':'<span>')+n.batt.toFixed(2)+' V · about '+p+'%'+(n.flags&8?' · low':'')+'</span>'}
 function signal(n){const total=n.frames+n.missed;let s=n.rssi+' dBm';if(n.on&&total>1)s+=' · '+Math.round(100*n.frames/total)+'% heard';return s}
 
+// Rounded to 5 min when far off: the prediction is no better than that.
+function readyRow(n,now){
+  if(n.predict!='ok')return `<dt>Ready about</dt><dd>${n.predict=='flat'?'Not warming enough to tell':'Working it out'}</dd>`;
+  const r=n.eta>1800?300:60,m=Math.round(n.eta/r)*r;
+  if(m<60)return '<dt>Ready about</dt><dd>Any minute</dd>';
+  return `<dt>Ready about</dt><dd>${now?hm(Math.round((now+n.eta)/r)*r)+' · ':''}in ${dur(m)}</dd>`}
+
 function loggerCard(n,now){
   const live=n.heard&&n.on&&n.ago<210;
   let pill='Not heard',cls='';
@@ -110,6 +117,7 @@ function loggerCard(n,now){
   else if(live){pill=(n.readyAt?'Under ':'Heating to ')+n.readyC+'°';cls='heating'}
   const t=live&&n.temp!=null?n.temp.toFixed(1)+'<small>°C</small>':'--';
   let rows='';
+  if(live&&n.temp!=null&&n.temp<n.readyC)rows+=readyRow(n,now);
   if(n.heard){
     if(!live&&n.temp!=null)rows+=`<dt>Last</dt><dd>${n.temp.toFixed(1)} °C</dd>`;
     rows+=`<dt>Battery</dt><dd>${battery(n)}</dd>`;
@@ -286,6 +294,15 @@ ol.hint{padding-left:18px}
   <label class="check"><input type="checkbox" name="aEnd"> Logger switched off</label>
   <label class="check"><input type="checkbox" name="aBatt"> Low battery (loggers and portable display)</label>
 </section>
+<section>
+  <h2>Firmware</h2>
+  <p class="hint">Running: <span id="build"></span>. Choose the hub's <b>firmware.bin</b>. The hub restarts, which takes a few seconds; running sessions carry on.</p>
+  <label>New firmware<input type="file" id="fw" accept=".bin" style="display:block;margin-top:5px"></label>
+  <button type="button" id="update">Install</button>
+  <button type="button" id="allow">Allow updates for 10 min</button>
+  <p class="hint">Allowing updates lets anything on this Wi-Fi install hub firmware without the password. A double press of PRG on the hub does the same.</p>
+  <span id="updateMsg" class="msg"></span>
+</section>
 <div class="save"><button class="primary" id="save">Save</button><span id="saveMsg" class="msg"></span></div>
 </form>
 </main>
@@ -304,7 +321,8 @@ async function load(){
   f.elements.botToken.placeholder=s.botTokenSet?'(saved '+s.tokenHint+', leave blank to keep)':'123456789:AA...';
   $('adminHint').textContent=s.adminPassSet?'':'Choose one now. The browser will ask for it next time.';
   $('wifiHint').textContent=s.setup?'You are on the hub\'s setup network. After saving, the hub joins your Wi-Fi and this network closes.':'';
-  if(s.setup&&!s.ssid)scan()}
+  if(s.setup&&!s.ssid)scan();
+  fetch('/api/status').then(x=>x.json()).then(s=>$('build').textContent=s.build)}
 async function scan(){
   $('scan').disabled=true;$('scan').textContent='…';
   try{const n=await (await fetch('/api/scan')).json();$('nets').innerHTML=n.map(x=>`<option value="${esc(x)}">`).join('')}catch(e){}
@@ -331,6 +349,24 @@ f.onsubmit=async e=>{
       if(/Joining/.test(r.msg))watchJoin(wifi);else load()}
   }catch(e){say($('saveMsg'),false,'The hub did not answer.')}
   $('save').disabled=false};
+$('allow').onclick=async()=>{
+  try{const r=await (await fetch('/api/allow-update',{method:'POST',headers:{'X-Hub':'1'}})).json();say($('updateMsg'),r.ok,r.msg)}
+  catch(e){say($('updateMsg'),false,'The hub did not answer.')}};
+$('update').onclick=()=>{
+  const file=$('fw').files[0],m=$('updateMsg');
+  if(!file)return say(m,false,'Choose a file first.');
+  const d=new FormData(),x=new XMLHttpRequest();d.append('firmware',file);
+  $('update').disabled=true;say(m,true,'Sending…');
+  x.upload.onprogress=e=>say(m,true,e.loaded<e.total?`Sending… ${Math.round(100*e.loaded/e.total)}%`:'Checking…');
+  x.onerror=()=>{$('update').disabled=false;say(m,false,'The connection dropped. The hub keeps its old firmware unless it restarts.')};
+  x.onload=()=>{let r;try{r=JSON.parse(x.responseText)}catch(e){r={ok:false,msg:'The hub did not accept it.'}}
+    say(m,r.ok,r.msg);if(r.ok)watchUpdate();else $('update').disabled=false};
+  x.open('POST','/api/update');x.setRequestHeader('X-Hub','1');x.send(d)};
+// Waits for the restarted hub to answer, then shows which build it runs.
+function watchUpdate(){let n=0;const m=$('updateMsg'),t=setInterval(async()=>{n++;
+  try{const s=await (await fetch('/api/status',{signal:AbortSignal.timeout(2500)})).json();
+    if(s.uptime<120){clearInterval(t);$('build').textContent=s.build;$('update').disabled=false;say(m,true,'Updated. Now running '+s.build+'.');return}}catch(e){}
+  if(n>30){clearInterval(t);$('update').disabled=false;say(m,false,'The hub has not come back yet. Check its screen.')}},3000)}
 // After a Wi-Fi change, report where the hub went. On the setup network this
 // page stays reachable until the hub closes it.
 function watchJoin(ssid){let n=0;const t=setInterval(async()=>{n++;

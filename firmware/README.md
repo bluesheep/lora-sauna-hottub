@@ -31,6 +31,8 @@ You need a USB-C cable that carries data, and [PlatformIO](https://platformio.or
 
 The first build downloads the compiler and libraries, so it takes longer than later ones. If the upload can't connect, hold **PRG**, tap **RST**, release **PRG**, and try again. More fixes: [Troubleshooting](../docs/19-troubleshooting.md#putting-firmware-on-a-board).
 
+After that first upload, the hub can be updated [over Wi-Fi](../docs/18-using-it.md#updating-the-hub).
+
 ## Set it up for your boards
 
 Do this before you upload to the loggers and the display. The hub doesn't need it.
@@ -70,7 +72,7 @@ firmware/
 ├── platformio.ini     The environments, their flags and the library versions
 ├── common/            Shared by every unit: the radio message and radio settings
 ├── logger/            Both loggers. main.cpp, plus one driver for each sensor
-├── hub/               History, web pages, Wi-Fi setup and Telegram
+├── hub/               History, predictions, web pages, Wi-Fi setup, updates and Telegram
 ├── receiver/          Portable display. screen.cpp also draws the hub's screen
 └── tools/             Bench tests and previews
 ```

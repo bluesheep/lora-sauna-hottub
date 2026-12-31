@@ -90,15 +90,16 @@ def node(id, name, ready, rows, on=True, low=False):
             "hoursLeft": 12 - (NOW - rows[0][0]) // 3600, "rssi": random.choice([-84, -91, -77]),
             "snr": 6.5, "since": rows[0][0], "readyAt": ready_at,
             "startC": temps[0] / 100 if temps else None,
-            "peak": max(temps) / 100 if temps else None, "frames": len(rows), "missed": 2}
+            "peak": max(temps) / 100 if temps else None, "frames": len(rows), "missed": 2,
+            "predict": "ok", "eta": 1260 if id == 2 else 4000}
 
 
 def status():
     disp = [r for r in ROWS if r[1] == 3]
-    return {"time": NOW, "uptime": 3 * 86400 + 5000,
+    return {"time": NOW, "uptime": 3 * 86400 + 5000, "build": "Dec 31 2026 15:00:00",
             "wifi": {"ssid": SETTINGS["ssid"], "ip": "192.168.1.47", "rssi": -58, "setup": SETTINGS["setup"]},
             "telegram": {"set": True, "status": "Sent " + time.strftime("%H:%M", time.localtime(NOW - 300))},
-            "storage": {"used": 180000, "total": 1572864},
+            "storage": {"used": 180000, "total": 1572864}, "updateSeconds": 0,
             "nodes": [node(1, "Hot tub", SETTINGS["hottubC"], HOTTUB),
                       node(2, "Sauna", SETTINGS["saunaC"], SAUNA),
                       {**node(3, "Display", 0, disp), "readyC": 0}]}
@@ -153,6 +154,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send({"ok": True, "msg": "Saved."})
         elif self.path == "/api/test":
             self.send({"ok": True, "msg": "Sent. Check Telegram."})
+        elif self.path == "/api/allow-update":
+            self.send({"ok": True, "msg": "Updates allowed for 10 minutes, without the password."})
+        elif self.path == "/api/update":
+            self.send({"ok": False, "msg": "That is not hub firmware."}, code=400)
         elif self.path == "/api/chats":
             self.send({"chats": [{"id": "123456789", "name": "Alex"}], "error": ""})
         else:

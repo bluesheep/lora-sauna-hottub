@@ -92,6 +92,8 @@ USB powered, radio always receiving, joined to the home Wi-Fi. Formerly called t
 | --- | --- |
 | `main.cpp` | Radio, sessions, alerts, OLED |
 | `history.cpp` | Readings and sessions on LittleFS |
+| `predict.cpp` | When a logger will reach its ready temperature |
+| `resume.cpp` | Rebuilds a running session after a restart |
 | `telegram.cpp` | Alert queue and Bot API calls |
 | `net.cpp` | Wi-Fi, setup network and captive portal, NTP, mDNS |
 | `web.cpp`, `pages.h` | Status and settings pages, JSON API |
@@ -103,7 +105,8 @@ USB powered, radio always receiving, joined to the home Wi-Fi. Formerly called t
 - **Each finished logger session:** start and end, start and peak temperature, when it first reached the ready temperature, battery at start and end, frames heard and missed.
 - A session starts with the first frame after a logger was off or unheard, and ends with its session-ending frame or after 10 min with nothing heard ("went quiet").
 - Nothing is recorded until NTP has set the clock (Europe/London, `GMT0BST,M3.5.0/1,M10.5.0`).
-- The hub does not remember a running session across a restart: it starts a new one at the next frame and repeats the "on" alert (and "ready", if already hot).
+- A session carries on across a hub restart (an update or a power cut). At a logger's first frame after the clock is set, the hub rebuilds the session from its recorded readings, with no second "on" or "ready" alert. Minutes the hub was away count as missed frames. The frame's hours left tell it whether this is the same session; if the logger was restarted meanwhile, or is not heard within 10 min, the old session is filed as "went quiet". `firmware/tools/resume_test` checks this.
+- For up to 2 min after starting, the hub waits for the clock before opening a session, so a logger shows "Off" until then.
 
 ### Telegram alerts
 
@@ -121,11 +124,22 @@ USB powered, radio always receiving, joined to the home Wi-Fi. Formerly called t
 
 `http://lora-hub.local`, or the address the OLED shows. Open to anyone on the LAN; refreshes itself.
 
-- A card per logger: temperature ("--" unless heard in the last 3.5 min), Ready / Heating / Off / Quiet / Sensor fault, battery voltage and rough charge, when it switched on and hours left, when it reached ready and how long that took, peak, signal and the share of frames heard.
+- A card per logger: temperature ("--" unless heard in the last 3.5 min), Ready / Heating / Off / Quiet / Sensor fault, battery voltage and rough charge, when it switched on and hours left, when it should reach ready (below), when it reached ready and how long that took, peak, signal and the share of frames heard.
 - The portable display's battery.
 - Temperature and battery charts for 12 h, 24 h, 7 days or 30 days, with the ready thresholds dashed.
 - The last 50 finished sessions.
 - A CSV download of every reading.
+
+### Ready prediction
+
+"Ready about 16:40 · in 1 h 5 min", aimed at the ready temperatures on the settings page. Rounded to 5 min when more than 30 min away.
+
+- The rate is a straight-line fit over the last 20 min. The first answer needs 8 readings over 8 min.
+- A sauna slows as it heats, so its slowing is measured and carried on to the target. The hot tub's rate is taken as steady: it is too small against the probe's 0.125 °C steps to measure any slowing.
+- "Working it out": too few readings, or heating still picking up speed (the newer half of the readings rising over 1.4 times as fast as the older half).
+- "Not warming enough to tell": below 0.02 °C a minute (hot tub) or 0.2 (sauna), levelling off below the target, or more than 12 h away.
+- A change no heater makes (over 1 °C a minute in the hot tub, 6 in the sauna) is the water being stirred or a door opening, so the fit starts again from there.
+- Checked against the hot tub session of 2026-12-31, for 18 °C: from the first answer, 46 min ahead, it was 4 to 10 min early until 18 min to go, then 0 to 4. The sauna has only been checked with made-up data. `firmware/tools/predict_test` runs the checks and replays recorded sessions.
 
 ### Settings page
 
@@ -142,6 +156,24 @@ USB powered, radio always receiving, joined to the home Wi-Fi. Formerly called t
 | Re-arm drop | 2 °C |
 | Alerts: ready, logger on, logger off, low battery | All on |
 | "Send test message" button | — |
+| Firmware: "Install" a file, "Allow updates for 10 min" | — |
+
+### Updating over Wi-Fi
+
+An upload needs the admin password, or the 10-minute update window. Open the window with a double press of PRG or "Allow updates for 10 min" on the settings page; the OLED shows "Update on" and the time left. While it is open, anything on the Wi-Fi can install hub firmware without the password. A restart closes it.
+
+1. Build: `pio run -e hub`.
+2. Open the window, then from `firmware/`:
+
+```bash
+curl -H 'X-Hub: 1' -F firmware=@.pio/build/hub/firmware.bin http://lora-hub.local/api/update
+```
+
+3. Check that `build` in `/api/status` has changed.
+
+- The new firmware goes to the spare app partition; the hub switches to it only once it is complete, so a dropped upload leaves the old one running. There is no automatic return from firmware that installs but does not work: that needs USB.
+- Only a hub build is accepted (it looks for the text `lora-hub-firmware`), so a logger's firmware cannot go on by mistake.
+- The hub restarts, which takes a few seconds. Running sessions carry on.
 
 ### Wi-Fi setup
 
@@ -151,14 +183,16 @@ With no network saved, or 2 min unable to join, the hub opens the open network `
 
 | Path | Returns |
 | --- | --- |
-| `/api/status` | Clock, Wi-Fi, Telegram status, storage, and each unit's last frame and current session |
+| `/api/status` | Clock, Wi-Fi, Telegram status, storage, and each unit's last frame, current session and ready prediction (`predict`: `ok`, `wait` or `flat`; `eta`: seconds from now), the firmware `build`, seconds left in the update window |
 | `/api/history?hours=N` | `rows` of `[time, node, temp °C × 100 or null, battery mV, flags]`, at most one per unit per `step` seconds (60 s up to 24 h) |
+| `POST /api/update` | Installs the uploaded firmware. Needs an `X-Hub` header, which other web sites cannot send |
+| `POST /api/allow-update` | Opens the 10-minute update window. Needs the admin password and `X-Hub` |
 | `/api/sessions` | The newest 50 finished sessions |
 | `/history.csv` | Every reading; `?days=N` for the last N days |
 
 ### OLED
 
-Both loggers exactly as on the portable display (`receiver/screen.cpp`). Off 5 min after the last logger message, PRG press or power-up, to spare it from burn-in. A logger message or PRG (the push-pin in the case lid) wakes it, so it stays on throughout a session. The portable display's battery reports don't count. The hub's address shows for 8 s at power-up and whenever it changes, not on a press; to see it again, unplug the hub and plug it back in. During Wi-Fi setup it stays on with the setup network's name.
+Both loggers exactly as on the portable display (`receiver/screen.cpp`). Off 5 min after the last logger message, PRG press or power-up, to spare it from burn-in. A logger message or PRG (the push-pin in the case lid) wakes it, so it stays on throughout a session. The portable display's battery reports don't count. The hub's address shows for 8 s at power-up and whenever it changes, not on a press; to see it again, unplug the hub and plug it back in. A double press opens the update window and shows its time left; a single press goes back to the loggers. During Wi-Fi setup it stays on with the setup network's name.
 
 ### Preview
 

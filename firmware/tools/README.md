@@ -46,3 +46,19 @@ pio run -e display
 ```bash
 python3 tools/screen_preview/make_previews.py
 ```
+
+## Checks that run on your computer
+
+These test the hub's calculations. Each needs only a C++ compiler and ends with "all passed". Run them from the `firmware` folder.
+
+**Ready prediction:**
+
+```bash
+c++ -std=c++17 -o /tmp/predict_test tools/predict_test/test.cpp hub/predict.cpp && /tmp/predict_test
+```
+
+**Carrying a session across a hub restart:**
+
+```bash
+c++ -std=c++17 -o /tmp/resume_test tools/resume_test/test.cpp hub/resume.cpp && /tmp/resume_test
+```

@@ -81,6 +81,10 @@ A logger is silent while it sleeps between readings, which is normal. Opening th
 | Won't join your Wi-Fi | The board uses 2.4 GHz only. Check the password, and that your router offers a 2.4 GHz network |
 | `lora-hub.local` doesn't load | Your phone must be on the same Wi-Fi. If it is, unplug the hub and plug it back in. Its screen shows its address for 8 seconds once it joins the Wi-Fi: use that instead |
 | Page says the clock is not set | The hub needs internet access to get the time, and records nothing until it has it |
+| "Updates are not allowed now" | The 10 minutes ran out, or the hub restarted. Press the pin twice quickly, or use the settings page |
+| "That is not hub firmware" | Choose `firmware.bin` from `.pio/build/hub/`, not another unit's |
+| Doesn't come back after an update | Give it 2 minutes, then unplug it and plug it back in. If it still doesn't start, upload by USB |
+| Logger shows "Off" just after the hub starts | It is waiting for the time from the internet, for up to 2 minutes |
 | Forgotten admin password | From the `firmware` folder, run `pio run -e hub -t erase`, then upload again. **This also deletes the history**, so download the CSV first |
 | "Find my chat ID" finds nothing | Send your bot any message in Telegram first, then try again |
 | No alerts, but the page works | Look at the Telegram status at the bottom of the page. 401 is a wrong token; 400 is a wrong chat ID |

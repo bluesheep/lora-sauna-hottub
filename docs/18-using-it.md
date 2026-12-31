@@ -63,16 +63,19 @@ On battery, it switches itself off after 10 minutes with no logger running.
 
 Leave it plugged in. On the same Wi-Fi, open `http://lora-hub.local`.
 
-- **Cards** show each unit's temperature, state, battery and signal.
+- **Cards** show each unit's temperature, state, battery and signal, and while one is heating, about when it will be ready.
 - **Charts** cover 12 hours, 24 hours, 7 days or 30 days. Dashed lines mark the ready temperatures.
 - **Sessions** lists past uses: how long, how hot, and how long it took to get ready.
 - **Download all readings** gives you a CSV file for a spreadsheet.
 
-The hub's own screen shows the same readings as the portable display. It stays on while a logger is running and goes off 5 minutes after the last message. Press the pin on the front to wake it. When you plug the hub in, it shows its web address for 8 seconds first.
+The hub's own screen shows the same readings as the portable display. It stays on while a logger is running and goes off 5 minutes after the last message. Press the pin on the front to wake it. Two quick presses are for [updates](#updating-the-hub). When you plug the hub in, it shows its web address for 8 seconds first.
 
 | Card says | Meaning |
 | --- | --- |
 | Heating to 80° | Running, not there yet |
+| Ready about 16:40 | The predicted time, from how fast it is warming. Treat it as a guide: it is roughest early on |
+| Working it out | Too early to predict, or it has just been stirred or had its door opened. Wait about 10 minutes |
+| Not warming enough to tell | The temperature is steady, falling, or levelling off too low |
 | Ready | At or above the ready temperature |
 | Under 80° | It was ready and has dropped back |
 | Quiet 5 min | It was running, but nothing has arrived for that long |
@@ -84,6 +87,18 @@ The hub's own screen shows the same readings as the portable display. It stays o
 Telegram messages look like `Sauna ready: 80.2 °C`. You can turn each kind on or off under **Settings**: ready, logger on, logger off and low battery.
 
 To change the ready temperatures, use **Settings** as well (user name `admin`, and the password you chose). This changes the alerts and the web page. The word "Ready" on a logger's own screen is fixed at 40 °C and 80 °C when the firmware is built.
+
+### Updating the hub
+
+Once the hub has firmware from 2026-12-31 or later, new versions can go on over Wi-Fi.
+
+1. Build it: from the `firmware` folder, run `pio run -e hub`.
+2. Open `http://lora-hub.local/settings` and find **Firmware**.
+3. Choose `firmware/.pio/build/hub/firmware.bin` and press **Install**.
+
+It takes about a minute, then the hub restarts and any running session carries on. If the upload is cut off, the hub keeps its old version.
+
+To let someone update it without the password, press the pin twice quickly. The screen says "Update on", and for 10 minutes anything on your Wi-Fi can install hub firmware. The command to use is in [05 Firmware](05-firmware.md#updating-over-wi-fi).
 
 ## Charging
 

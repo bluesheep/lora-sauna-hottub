@@ -1,4 +1,5 @@
 #include "web.h"
+#include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <limits.h>
@@ -11,6 +12,10 @@
 #include "telegram.h"
 
 static WebServer server(80);
+
+const uint32_t UPDATE_WINDOW_MS = 10 * 60 * 1000;
+static bool updateOpen = false;
+static uint32_t updateOpenedAt;
 
 static const char* b(bool v) { return v ? "true" : "false"; }
 
@@ -57,17 +62,28 @@ static void handleSettingsPage() {
   server.send_P(200, "text/html", SETTINGS_HTML);
 }
 
+// "predict" and, when it is "ok", "eta" in seconds from now.
+static String predictJson(const Tracked& t) {
+  if (!t.on || t.n.id == NODE_DISPLAY) return "\"predict\":null,\"eta\":null";
+  uint32_t s = 0;
+  switch (readyIn(t.n.id, s)) {
+    case PREDICT_OK: return "\"predict\":\"ok\",\"eta\":" + String(s);
+    case PREDICT_FLAT: return "\"predict\":\"flat\",\"eta\":null";
+    default: return "\"predict\":\"wait\",\"eta\":null";
+  }
+}
+
 static void handleStatus() {
   uint32_t ms = millis();
   char buf[640];
   snprintf(buf, sizeof buf,
-           "{\"time\":%lu,\"uptime\":%lu,\"wifi\":{\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,"
+           "{\"time\":%lu,\"uptime\":%lu,\"build\":\"" __DATE__ " " __TIME__ "\",\"wifi\":{\"ssid\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,"
            "\"setup\":%s},\"telegram\":{\"set\":%s,\"status\":\"%s\"},"
-           "\"storage\":{\"used\":%u,\"total\":%u},\"nodes\":[",
+           "\"storage\":{\"used\":%u,\"total\":%u},\"updateSeconds\":%lu,\"nodes\":[",
            clockSet() ? (unsigned long)time(nullptr) : 0UL, (unsigned long)(ms / 1000),
            jsonEscape(cfg.ssid).c_str(), netAddress().c_str(), (int)WiFi.RSSI(), b(netSetupMode()),
            b(!cfg.botToken.isEmpty() && !cfg.chatId.isEmpty()), jsonEscape(telegramStatus()).c_str(),
-           historyUsedBytes(), historyTotalBytes());
+           historyUsedBytes(), historyTotalBytes(), (unsigned long)webUpdateSecondsLeft());
   String j = buf;
   for (int i = 0; i < TRACKED; i++) {
     const Tracked& t = tracked[i];
@@ -76,13 +92,14 @@ static void handleStatus() {
              "%s{\"id\":%u,\"name\":\"%s\",\"readyC\":%.1f,\"heard\":%s,\"ago\":%lu,\"on\":%s,"
              "\"temp\":%s,\"batt\":%.3f,\"flags\":%u,\"fault\":%u,\"hoursLeft\":%u,\"rssi\":%.0f,"
              "\"snr\":%.1f,\"since\":%lu,\"readyAt\":%lu,\"startC\":%s,\"peak\":%s,\"frames\":%u,"
-             "\"missed\":%u}",
+             "\"missed\":%u,%s}",
              i ? "," : "", t.n.id, t.n.name, readyC(t.n.id), b(t.n.heard),
              (unsigned long)(t.n.heard ? (ms - t.n.at) / 1000 : 0), b(t.on),
              t.n.heard ? tempJson(f.temp_cC).c_str() : "null", f.batt_mV / 1000.0f, f.flags,
              f.fault, f.session_h, t.rssi, t.snr, (unsigned long)t.s.start,
              (unsigned long)t.s.readyAt, t.on ? tempJson(t.s.startC).c_str() : "null",
-             t.on ? tempJson(t.s.peakC).c_str() : "null", t.s.frames, t.s.missed);
+             t.on ? tempJson(t.s.peakC).c_str() : "null", t.s.frames, t.s.missed,
+             predictJson(t).c_str());
     j += buf;
   }
   sendJson(j + "]}");
@@ -259,7 +276,88 @@ static void handleScan() {
   sendJson(j + "]");
 }
 
+// Firmware upload. The new image goes to the spare app partition while this one
+// keeps running, and the hub switches to it only if it is complete.
+// Every hub build holds this text, so a logger's or the display's firmware,
+// which would lose this page, is turned away. Its first letter must not recur.
+static const char HUB_MARK[] = "lora-hub-firmware";
+static size_t markSeen;
+static String updateError;
+static bool updateDone;
+
+void webAllowUpdate() {
+  updateOpen = true;
+  updateOpenedAt = millis();
+  Serial.println("update: allowed for 10 min");
+}
+
+uint32_t webUpdateSecondsLeft() {
+  uint32_t open = millis() - updateOpenedAt;
+  if (open >= UPDATE_WINDOW_MS) updateOpen = false;
+  return updateOpen ? (UPDATE_WINDOW_MS - open + 999) / 1000 : 0;
+}
+
+// Why an upload is refused, or "". It needs the admin password or the 10 min
+// window. The X-Hub header, which another web site cannot send, stops one using
+// a browser on the LAN to upload.
+static String updateRefusal() {
+  if (server.header("X-Hub").isEmpty()) return "Missing X-Hub header.";
+  if (webUpdateSecondsLeft()) return "";
+  if (!cfg.adminPass.isEmpty() && server.authenticate("admin", cfg.adminPass.c_str())) return "";
+  return "Updates are not allowed now. Double-press PRG on the hub, or use its settings page.";
+}
+
+static void handleAllowUpdate() {
+  if (!allowed()) return;
+  if (cfg.adminPass.isEmpty()) return sendResult(false, "Set an admin password first.");
+  if (server.header("X-Hub").isEmpty()) return sendResult(false, "Missing X-Hub header.");
+  webAllowUpdate();
+  sendResult(true, "Updates allowed for 10 minutes, without the password.");
+}
+
+static void handleUpdateData() {
+  if (!server.header("Content-Type").startsWith("multipart/form-data")) return;  // no upload() then
+  HTTPUpload& up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    updateDone = false;
+    markSeen = 0;
+    updateError = updateRefusal();
+    if (updateError.isEmpty() && !Update.begin(UPDATE_SIZE_UNKNOWN)) updateError = Update.errorString();
+    Serial.printf("update: %s\n", updateError.isEmpty() ? "receiving" : updateError.c_str());
+  } else if (!updateError.isEmpty()) {
+    return;
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    for (size_t i = 0; i < up.currentSize && markSeen < sizeof HUB_MARK - 1; i++) {
+      if (up.buf[i] == HUB_MARK[markSeen]) markSeen++;
+      else markSeen = up.buf[i] == HUB_MARK[0];
+    }
+    if (Update.write(up.buf, up.currentSize) != up.currentSize) updateError = Update.errorString();
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (markSeen < sizeof HUB_MARK - 1) updateError = "That is not hub firmware.";
+    else if (Update.end(true)) updateDone = true;
+    else updateError = Update.errorString();
+  } else {
+    updateError = "The upload was cut off.";
+  }
+  if (!updateError.isEmpty()) Update.abort();
+}
+
+static void handleUpdate() {
+  bool done = updateDone;
+  String err = updateError;
+  updateDone = false;
+  updateError = "";
+  if (!done && err.isEmpty()) err = updateRefusal();
+  if (!done) return sendResult(false, err.isEmpty() ? String("No file received.") : err);
+  sendResult(true, "Installed. Restarting…");
+  Serial.println("update: installed, restarting");
+  delay(1000);
+  ESP.restart();
+}
+
 void webBegin() {
+  static const char* headers[] = {"X-Hub", "Content-Type"};
+  server.collectHeaders(headers, 2);
   server.on("/", HTTP_GET, handleRoot);
   server.on("/settings", HTTP_GET, handleSettingsPage);
   server.on("/api/status", HTTP_GET, handleStatus);
@@ -270,6 +368,8 @@ void webBegin() {
   server.on("/api/settings", HTTP_POST, handleSaveSettings);
   server.on("/api/test", HTTP_POST, handleTest);
   server.on("/api/chats", HTTP_POST, handleChats);
+  server.on("/api/update", HTTP_POST, handleUpdate, handleUpdateData);
+  server.on("/api/allow-update", HTTP_POST, handleAllowUpdate);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.onNotFound([] {
     if (!captive()) server.send(404, "text/plain", "Not found");
